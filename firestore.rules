@@ -1,0 +1,178 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isEmailVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validations ---
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'email', 'tokens', 'creatorTier']) &&
+             data.name is string && data.name.size() <= 100 &&
+             data.email is string && data.email.size() <= 256 &&
+             data.tokens is int && data.tokens >= 0 &&
+             data.creatorTier in ['Explorer', 'Creator', 'Pro', 'Visionary'];
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'desc', 'read', 'createdAt']) &&
+             data.title is string && data.title.size() <= 100 &&
+             data.desc is string && data.desc.size() <= 500 &&
+             data.read is bool &&
+             data.createdAt == request.time;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'createdAt']) &&
+             data.name is string && data.name.size() <= 100 &&
+             data.ownerId == request.auth.uid &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'toolId', 'config', 'createdAt']) &&
+             data.name is string && data.name.size() <= 100 &&
+             data.ownerId == request.auth.uid &&
+             data.toolId is string &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidFavorite(data) {
+      return data.keys().hasAll(['itemId', 'type', 'userId', 'createdAt']) &&
+             data.itemId is string &&
+             data.type in ['tool', 'project', 'template', 'model'] &&
+             data.userId == request.auth.uid &&
+             data.createdAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false; // Users cannot be listed for PII safety
+      
+      allow create: if isOwner(userId) && 
+                      isEmailVerified() &&
+                      isValidUser(incoming()) &&
+                      incoming().tokens == 100 &&
+                      incoming().creatorTier == 'Explorer' &&
+                      (!('creditBalance' in incoming()) || incoming().creditBalance == 0) &&
+                      (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == '') &&
+                      (!('subscriptionPlan' in incoming()) || incoming().subscriptionPlan == '') &&
+                      (!('plan' in incoming()) || incoming().plan == 'Free') &&
+                      (!('storageUsed' in incoming()) || incoming().storageUsed == 0) &&
+                      (!('storageLimit' in incoming()) || incoming().storageLimit == 5368709120) &&
+                      (!('baseStorage' in incoming()) || incoming().baseStorage == 5368709120) &&
+                      (!('purchasedAddonStorage' in incoming()) || incoming().purchasedAddonStorage == 0) &&
+                      (!('totalFiles' in incoming()) || incoming().totalFiles == 0) &&
+                      incoming().joinedAt <= request.time;
+                      
+      allow update: if isOwner(userId) && (
+        // Action: Update Profile Info
+        (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoURL', 'bio', 'socialLinks', 'username', 'preferences'])) ||
+        // Action: Update Progress
+        (incoming().diff(existing()).affectedKeys().hasOnly(['creatorExp', 'creatorLevel', 'stats']))
+      ) && incoming().email == existing().email
+        && incoming().tokens == existing().tokens
+        && incoming().creatorTier == existing().creatorTier
+        && (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == existing().subscriptionStatus)
+        && (!('subscriptionPlan' in incoming()) || incoming().subscriptionPlan == existing().subscriptionPlan)
+        && (!('creditBalance' in incoming()) || incoming().creditBalance == existing().creditBalance)
+        && (!('plan' in incoming()) || incoming().plan == existing().plan)
+        && (!('storageUsed' in incoming()) || incoming().storageUsed == existing().storageUsed)
+        && (!('storageLimit' in incoming()) || incoming().storageLimit == existing().storageLimit)
+        && (!('baseStorage' in incoming()) || incoming().baseStorage == existing().baseStorage)
+        && (!('purchasedAddonStorage' in incoming()) || incoming().purchasedAddonStorage == existing().purchasedAddonStorage)
+        && (!('totalFiles' in incoming()) || incoming().totalFiles == existing().totalFiles)
+        && (!('lastStorageUpdate' in incoming()) || incoming().lastStorageUpdate == existing().lastStorageUpdate);
+    }
+
+    match /users/{userId}/storageFiles/{fileId} {
+      allow get, list: if isOwner(userId);
+      allow write: if false; // Block client-side direct bypass, write specifically via backend API endpoints
+    }
+
+    match /users/{userId}/storageAddons/{addonId} {
+      allow get, list: if isOwner(userId);
+      allow write: if false; // Addon records only created after Stripe/PayPal webhook verification on the server
+    }
+
+    match /users/{userId}/notifications/{notifId} {
+      allow get, list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidNotification(incoming());
+      allow update: if isOwner(userId) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+      );
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/favorites/{favId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidFavorite(incoming());
+      allow delete: if isOwner(userId);
+    }
+
+    match /projects/{projectId} {
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || existing().isPublic == true);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(projectId) && isValidProject(incoming());
+      
+      allow update: if isOwner(existing().ownerId) && 
+                      incoming().ownerId == existing().ownerId &&
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assets', 'updatedAt', 'isPublic', 'status', 'thumbnail']));
+                      
+      allow delete: if isOwner(existing().ownerId);
+    }
+
+    match /templates/{templateId} {
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || existing().isPublic == true);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || resource.data.isPublic == true);
+      
+      allow create: if isSignedIn() && isEmailVerified() && isValidTemplate(incoming());
+      
+      allow update: if isOwner(existing().ownerId) && 
+                      incoming().ownerId == existing().ownerId && 
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'config', 'isPublic']));
+                      
+      allow delete: if isOwner(existing().ownerId);
+    }
+
+    match /drafts/{draftId} {
+      allow get: if isSignedIn() && (existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && (incoming().userId == request.auth.uid);
+      allow update: if isSignedIn() && (existing().userId == request.auth.uid) && (incoming().userId == request.auth.uid);
+      allow delete: if isSignedIn() && (existing().userId == request.auth.uid);
+    }
+  }
+}

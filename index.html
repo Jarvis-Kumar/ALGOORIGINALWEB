@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <script>
+      (function() {
+        const isScriptError = function(msg, url) {
+          const m = String(msg || '');
+          const u = String(url || '');
+          return (
+            m.includes('Script error') ||
+            m === 'Script error.' ||
+            u.includes('chrome-extension') ||
+            u.includes('moz-extension')
+          );
+        };
+        window.onerror = function(msg, url, lineNo, colNo, error) {
+          if (isScriptError(msg, url) || !url || !error) {
+            return true;
+          }
+        };
+        window.addEventListener('error', function(event) {
+          if (isScriptError(event.message, event.filename) || !event.filename || !event.error) {
+            try {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+            } catch (e) {}
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function(event) {
+          const reasonStr = String(event.reason || '');
+          if (
+            reasonStr.includes('Script error') ||
+            reasonStr.includes('ResizeObserver loop completed with undelivered notifications') ||
+            reasonStr.includes('ResizeObserver loop limit exceeded')
+          ) {
+            try {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+            } catch (e) {}
+          }
+        }, true);
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ALGOEDIT AI STUDIO</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;800;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+      html {
+        scroll-behavior: smooth;
+      }
+    </style>
+</head>
+  <body class="text-gray-100">
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>
